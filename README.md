@@ -25,3 +25,11 @@ The built-in boundary check places a match just across a cell edge. Searching on
 For the default 2 km query around Delhi, both paths returned **519 matches** on 100,000 synthetic points. The full scan made **100,000** distance checks. The indexed search made **3,096**. Timings vary by machine and exclude index construction, which the script reports separately.
 
 The index is in memory, uses fixed precision, and supports demo queries with radii up to 100 km.
+
+## Interactive frontend
+
+```bash
+python3 server.py
+```
+
+Open http://127.0.0.1:8765. Click the coordinate map or use its arrow keys to move the search center. Adjust the radius or choose **Try a cell boundary** to see which Geohash cells the Python backend visits. The map samples the plotted locations for readability, while the reported counts use all 100,000 points.

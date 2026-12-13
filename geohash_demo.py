@@ -43,7 +43,7 @@ def geohash(row, column):
     return "".join(BASE32[(bits >> shift) & 31] for shift in range(20, -1, -5))
 
 
-def covering_cells(lat, lon, radius_km):
+def covering_coordinates(lat, lon, radius_km):
     """Return cells intersecting a bounding box around the spherical search cap."""
     angular_radius = radius_km / EARTH_KM
     latitude_delta = math.degrees(angular_radius)
@@ -61,7 +61,11 @@ def covering_cells(lat, lon, radius_km):
         last_column = math.floor((center + longitude_delta + 180) / LON_STEP)
     for row in range(first_row, last_row + 1):
         for column in range(first_column, last_column + 1):
-            yield geohash(row, column % LON_CELLS)
+            yield row, column % LON_CELLS
+
+
+def covering_cells(lat, lon, radius_km):
+    return (geohash(row, column) for row, column in covering_coordinates(lat, lon, radius_km))
 
 
 def distance_km(lat, lon, point):
@@ -112,6 +116,18 @@ def verify_boundary():
         raise RuntimeError("Indexed search missed a neighboring-cell match")
 
 
+def sample_points(lat, lon, count):
+    rng = random.Random(42)
+    return [
+        Point(
+            i,
+            rng.uniform(max(-90, lat - 0.25), min(90, lat + 0.25)),
+            wrap_lon(lon + rng.uniform(-0.25, 0.25)),
+        )
+        for i in range(count)
+    ]
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--points", type=int, default=100_000)
@@ -124,15 +140,7 @@ def main():
     if not 0 < args.radius_km <= 100:
         parser.error("Use a radius greater than 0 and at most 100 km for this demo.")
 
-    rng = random.Random(42)
-    points = [
-        Point(
-            i,
-            rng.uniform(max(-90, args.lat - 0.25), min(90, args.lat + 0.25)),
-            wrap_lon(args.lon + rng.uniform(-0.25, 0.25)),
-        )
-        for i in range(args.points)
-    ]
+    points = sample_points(args.lat, args.lon, args.points)
     start = perf_counter()
     index = build_index(points)
     build_ms = (perf_counter() - start) * 1000

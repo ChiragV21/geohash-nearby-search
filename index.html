@@ -1,0 +1,208 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Geohash Nearby Search</title>
+<style>
+  * { box-sizing: border-box; }
+  body { margin: 0; background: #0e1720; color: #eef5f9; font: 15px/1.5 system-ui, sans-serif; }
+  main { max-width: 1140px; margin: auto; padding: clamp(20px, 5vw, 60px); }
+  h1 { font-size: clamp(30px, 5vw, 48px); margin: 0; letter-spacing: -.045em; }
+  p { color: #b6c7d3; margin: 6px 0 20px; }
+  .layout { display: grid; grid-template-columns: minmax(0, 1fr) 250px; gap: 16px; }
+  section, aside { background: #15232f; border: 1px solid #314454; border-radius: 16px; padding: 16px; min-width: 0; }
+  canvas { width: 100%; aspect-ratio: 4 / 3; display: block; background: #101c27; border-radius: 9px; cursor: crosshair; }
+  .controls, .legend { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 16px; }
+  .controls { margin-top: 12px; }
+  .legend { margin-top: 10px; color: #b6c7d3; font-size: 13px; }
+  .legend span::before { content: ""; display: inline-block; width: 9px; height: 9px; margin-right: 7px; border-radius: 50%; background: var(--key); }
+  button, input { accent-color: #58e3ac; }
+  button { background: #203747; color: inherit; font: inherit; border: 1px solid #50687b; border-radius: 7px; padding: 5px 10px; cursor: pointer; }
+  button:focus-visible, canvas:focus-visible { outline: 2px solid #58e3ac; outline-offset: 3px; }
+  h2 { font-size: 15px; margin: 0 0 12px; }
+  dl { margin: 0; }
+  dt { color: #b6c7d3; font-size: 13px; }
+  dd { margin: 0 0 15px; font: 650 22px/1.4 ui-monospace, monospace; }
+  #status { min-height: 45px; margin: 0; font-size: 13px; }
+  .flow { margin-top: 16px; }
+  .flow ol { display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin: 0; padding-left: 20px; }
+  .flow li p { margin: 5px 0 0; font-size: 13px; }
+  .flow .dispatch { margin: 16px 0 0; font-size: 13px; }
+  #point { font: 13px ui-monospace, monospace; color: #b6c7d3; }
+  @media (max-width: 720px) { .layout, .flow ol { grid-template-columns: 1fr; } }
+</style>
+<main>
+  <h1>Geohash Nearby Search</h1>
+  <p>Pick a restaurant location in the Delhi demo area. See how Geohash finds nearby riders among 100,000 simulated GPS locations.</p>
+  <div class="layout">
+    <section aria-label="Search area">
+      <canvas id="map" tabindex="0" aria-label="Search map. Click or use arrow keys to move the restaurant."></canvas>
+      <div class="controls">
+        <label for="radius">Radius <output id="radiusValue">2 km</output></label>
+        <input id="radius" type="range" min=".25" max="8" step=".25" value="2">
+        <button id="edge" type="button">Try a cell boundary</button>
+        <button id="reset" type="button">Reset</button>
+        <span id="point"></span>
+      </div>
+      <div class="legend" aria-label="Map legend">
+        <span style="--key:#93a7bd">Sampled riders</span>
+        <span style="--key:#79a9ff">Searched cells</span>
+        <span style="--key:#e8bf78">Search radius</span>
+        <span style="--key:#58e3ac">Riders in range</span>
+        <span style="--key:#fff0bc">Restaurant</span>
+      </div>
+    </section>
+    <aside aria-labelledby="results">
+      <h2 id="results">Search results</h2>
+      <dl>
+        <dt>Riders in range</dt><dd id="matched">—</dd>
+        <dt>Indexed distance checks</dt><dd id="indexed">—</dd>
+        <dt>Full-scan distance checks</dt><dd id="full">—</dd>
+        <dt>Cells searched</dt><dd id="cells">—</dd>
+      </dl>
+      <p id="status" role="status">Loading search…</p>
+    </aside>
+  </div>
+  <section class="flow" aria-labelledby="flow-title">
+    <h2 id="flow-title">How nearby rider search works</h2>
+    <ol>
+      <li><strong>Index rider GPS points</strong><p>Each rider’s latitude and longitude map to a five-character Geohash bucket.</p></li>
+      <li><strong>Find nearby cells</strong><p id="cellStep">The radius determines which cells to read, including cells across a boundary.</p></li>
+      <li><strong>Check exact distance</strong><p id="distanceStep">Haversine distance filters riders by how far they are from the restaurant in a straight line.</p></li>
+      <li><strong>Verify against a full scan</strong><p id="verifyStep">The demo compares rider IDs returned by both searches.</p></li>
+    </ol>
+    <p class="dispatch">A delivery dispatcher can then check rider availability and rank nearby riders by road ETA. This demo stops at radius filtering.</p>
+  </section>
+</main>
+<script>
+  const get = id => document.getElementById(id);
+  const canvas = get('map');
+  const ctx = canvas.getContext('2d');
+  const radius = get('radius');
+  const origin = { lat: 28.6139, lon: 77.209 };
+  const center = { ...origin };
+  const bounds = { south: origin.lat - .15, west: origin.lon - .15 };
+  const span = .30;
+  const kilometersPerDegree = Math.PI * 6371.0088 / 180;
+  let result;
+  let request;
+  let timer;
+
+  const position = (lat, lon, w, h) =>
+    [(lon - bounds.west) / span * w, (1 - (lat - bounds.south) / span) * h];
+
+  function draw() {
+    const w = canvas.clientWidth, h = canvas.clientHeight;
+    const pixelRatio = window.devicePixelRatio || 1;
+    canvas.width = Math.round(w * pixelRatio);
+    canvas.height = Math.round(h * pixelRatio);
+    ctx.setTransform(pixelRatio, 0, 0, pixelRatio, 0, 0);
+    if (!result) return;
+
+    for (const cell of result.cells) {
+      const [x, y] = position(cell.south + cell.height, cell.west, w, h);
+      const cw = cell.width / span * w, ch = cell.height / span * h;
+      ctx.fillStyle = cell.primary ? '#274771' : '#1b3350';
+      ctx.strokeStyle = '#79a9ff';
+      ctx.fillRect(x, y, cw, ch);
+      ctx.strokeRect(x, y, cw, ch);
+      ctx.fillStyle = '#b6d0ff';
+      ctx.font = '11px monospace';
+      if (cw > 48) ctx.fillText(cell.hash, x + 5, y + 14);
+    }
+
+    function dots(points, color, size) {
+      ctx.fillStyle = color;
+      for (const [lat, lon] of points) {
+        const [x, y] = position(lat, lon, w, h);
+        ctx.fillRect(x, y, size, size);
+      }
+    }
+
+    dots(result.samples.filter(point => !point[2]), '#556b80', 1.5);
+    dots(result.hits, '#58e3ac', 2.5);
+
+    const [x, y] = position(center.lat, center.lon, w, h);
+    const dy = Number(radius.value) / kilometersPerDegree;
+    const dx = dy / Math.cos(center.lat * Math.PI / 180);
+    ctx.strokeStyle = '#e8bf78';
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.ellipse(x, y, dx * w / span, dy * h / span, 0, 0, 2 * Math.PI);
+    ctx.stroke();
+    ctx.fillStyle = '#fff0bc';
+    ctx.beginPath();
+    ctx.arc(x, y, 4, 0, 2 * Math.PI);
+    ctx.fill();
+  }
+
+  function scheduleSearch() {
+    request?.abort();
+    clearTimeout(timer);
+    get('radiusValue').value = radius.value + ' km';
+    get('point').textContent = center.lat.toFixed(4) + '°, ' + center.lon.toFixed(4) + '°';
+    get('status').textContent = 'Searching…';
+    timer = setTimeout(search, 90);
+  }
+
+  async function search() {
+    request = new AbortController();
+    try {
+      const query = new URLSearchParams({ lat: center.lat, lon: center.lon, radius: radius.value });
+      const response = await fetch('/api/search?' + query, { signal: request.signal });
+      const payload = await response.json();
+      if (!response.ok) throw new Error(payload.error || 'Search failed');
+      result = payload;
+      get('matched').textContent = result.matched.toLocaleString();
+      get('indexed').textContent = result.checked.toLocaleString();
+      get('full').textContent = result.total.toLocaleString();
+      get('cells').textContent = result.cells.length;
+      const number = value => value.toLocaleString();
+      const restaurantCell = result.cells.find(cell => cell.primary)?.hash;
+      get('cellStep').textContent = 'The restaurant is in ' + restaurantCell + '. Read ' +
+        number(result.cells.length) + ' cells that cover the ' + radius.value + ' km search area.';
+      get('distanceStep').textContent = 'Compute Haversine distance for ' + number(result.checked) +
+        ' candidate riders. Keep ' + number(result.matched) + ' and exclude ' +
+        number(result.checked - result.matched) + ' outside the radius.';
+      get('verifyStep').textContent = (result.same ? 'Same rider IDs in both searches. ' : 'Rider IDs differ. ') +
+        number(result.total - result.checked) + ' fewer distance checks with Geohash.';
+      const agreement = result.same ? 'Both searches returned the same points.' : 'Search results differ.';
+      get('status').textContent = agreement + ' Indexed ' + result.indexMs.toFixed(1) +
+        ' ms · full scan ' + result.scanMs.toFixed(1) + ' ms.';
+      draw();
+    } catch (error) {
+      if (error.name !== 'AbortError') get('status').textContent = error.message;
+    }
+  }
+
+  function move(lat, lon) {
+    center.lat = Math.max(origin.lat - .14999, Math.min(origin.lat + .14999, lat));
+    center.lon = Math.max(origin.lon - .14999, Math.min(origin.lon + .14999, lon));
+    scheduleSearch();
+  }
+
+  canvas.addEventListener('click', event => {
+    const rect = canvas.getBoundingClientRect();
+    move(bounds.south + (1 - (event.clientY - rect.top) / rect.height) * span,
+      bounds.west + (event.clientX - rect.left) / rect.width * span);
+  });
+  canvas.addEventListener('keydown', event => {
+    const changes = { ArrowUp: [.005, 0], ArrowDown: [-.005, 0], ArrowLeft: [0, -.005], ArrowRight: [0, .005] };
+    const delta = changes[event.key];
+    if (delta) {
+      event.preventDefault();
+      move(center.lat + delta[0], center.lon + delta[1]);
+    }
+  });
+  radius.addEventListener('input', scheduleSearch);
+  get('reset').addEventListener('click', () => { radius.value = 2; move(origin.lat, origin.lon); });
+  get('edge').addEventListener('click', () => {
+    const step = 360 / 8192;
+    const boundary = (Math.floor((origin.lon + 180) / step) + 1) * step - 180;
+    radius.value = 1;
+    move(origin.lat, boundary - .0001);
+  });
+  new ResizeObserver(draw).observe(canvas);
+  scheduleSearch();
+</script>
+</html>
